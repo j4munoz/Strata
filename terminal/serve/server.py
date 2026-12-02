@@ -9394,6 +9394,11 @@ def vision_on_demand_by_default(cfg: dict) -> bool:
     return name in (vision_reader.CPU_READER, vision_reader.CPU_READER + ".exe")
 
 
+def _vision_reader_engine(cfg: dict) -> bool:
+    """False for the native shape engines (Hy4-Flash, Inkling-2-Mini): pictures are read inside the engine, never by a strata-vision reader."""
+    return not (hy4_kind.is_hy4(cfg) or inkling_kind.is_inkling(cfg))
+
+
 def apply_vision_defaults(cfg: dict) -> dict:
     """cfg with the on-demand reader switched on (vision.elastic) where vision_on_demand_by_default says so; the same dict.
     NVIDIA (owner 11-11, "picture reader loaded on demand with no memory reserve": Ok): no room is held back for the reader before the first
@@ -9849,7 +9854,7 @@ def _main(argv=None, *, lifecycle_event=None, interrupt_exit_code: int = 0) -> i
         lazy = a.lazy or cfg.get("lazy_load") is True
         for line in card_roles_lines(cfg):             # the card roles: said first; every card Off stops here, before anything touches a card
             print(line, flush=True)
-        if cfg.get("vision"):
+        if cfg.get("vision") and _vision_reader_engine(cfg):
             elastic = cfg["vision"].get("elastic") is True
             print("the vision encoder starts with the first picture (elastic) ..." if elastic else
                   "loading the vision encoder ..." if not lazy else

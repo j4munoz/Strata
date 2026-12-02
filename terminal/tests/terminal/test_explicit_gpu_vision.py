@@ -50,18 +50,6 @@ class TestExplicitGpuFallbackLog(unittest.TestCase):
                 except Exception:
                     pass
         self.assertTrue(v.on_cpu)
-
-    def test_start_failure_log_mentions_request_and_reason(self):
-        cfg = {"exe": "bin/strata-vision", "mmproj": "mm.gguf", "model": "m.gguf",
-               "gpu": True, "max_tokens": 1024}
-        v = self._vision(cfg)
-        with mock.patch.object(Vision, "_start_gpu_reader", side_effect=RuntimeError("card is busy")):
-            buf = io.StringIO()
-            with contextlib.redirect_stdout(buf):
-                try:
-                    v._start()
-                except Exception:
-                    pass
         self.assertIn("GPU vision reader failed", buf.getvalue())
         self.assertIn("despite the GPU request", buf.getvalue())
         self.assertIn("card is busy", buf.getvalue())

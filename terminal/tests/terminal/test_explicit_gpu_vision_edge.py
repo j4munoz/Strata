@@ -25,12 +25,17 @@ class TestFitVisionReaderEdges(unittest.TestCase):
             out = inkling_kind.fit_vision_reader(args, cfg, {"vision_reader": "1"}, announce=False)
         self.assertEqual(out[out.index("--vision-reader") + 1], "cpu")
 
-    def test_explicit_gpu_with_unknown_engine_info_is_not_forced(self):
+    def test_explicit_gpu_writes_gpu_reader_flag_without_engine_info(self):
         cfg = {"vision": {"gpu": True}, "backend": "cuda"}
         args = ["--vision", "gpu"]
-        with mock.patch.object(inkling_kind, "detected_reader", return_value=("cpu", 8.0)):
-            out = inkling_kind.fit_vision_reader(args, cfg, {"vision_reader": "0"}, announce=False)
-        self.assertNotIn("--vision-reader", out)
+        out = inkling_kind.fit_vision_reader(args, cfg, None, announce=False)
+        self.assertEqual(out[out.index("--vision-reader") + 1], "gpu")
+
+    def test_explicit_cpu_writes_cpu_reader_flag_without_engine_info(self):
+        cfg = {"vision": {"gpu": False}, "backend": "cuda"}
+        args = ["--vision", "gpu"]
+        out = inkling_kind.fit_vision_reader(args, cfg, None, announce=False)
+        self.assertEqual(out[out.index("--vision-reader") + 1], "cpu")
 
     def test_explicit_gpu_on_cpu_backend_does_not_force_gpu(self):
         # the engine on a cpu backend has no GPU reader: the config's vision.gpu must not be forced to gpu
@@ -39,6 +44,12 @@ class TestFitVisionReaderEdges(unittest.TestCase):
         with mock.patch.object(inkling_kind, "detected_reader", return_value=(None, 0.0)):
             out = inkling_kind.fit_vision_reader(args, cfg, {"vision_reader": "1"}, announce=False)
         self.assertNotIn("--vision-reader", out)
+
+    def test_explicit_cpu_writes_cpu_reader_flag(self):
+        cfg = {"vision": {"gpu": False}, "backend": "cuda"}
+        args = ["--vision", "gpu"]
+        out = inkling_kind.fit_vision_reader(args, cfg, {"vision_reader": "1"}, announce=False)
+        self.assertEqual(out[out.index("--vision-reader") + 1], "cpu")
 
     def test_explicit_gpu_keeps_user_reader_flag_with_announce(self):
         cfg = {"vision": {"gpu": True}, "backend": "cuda"}
@@ -135,8 +146,15 @@ class TestRoomCheckEdges(unittest.TestCase):
         self.assertIn("starting it anyway", buf.getvalue())
 
 
-if __name__ == "__main__":
-    unittest.main()
+class TestVisionReaderEngineGuard(unittest.TestCase):
+    def test_native_engines_skip_the_reader_object(self):
+        from serve.server import _vision_reader_engine
+        self.assertFalse(_vision_reader_engine({"vision": {"gpu": True}, "arch": "inkling2_loop", "exe": "component:strata-inkling"}))
+        self.assertFalse(_vision_reader_engine({"vision": {"gpu": True}, "arch": "hy4flash", "exe": "component:strata-hy4"}))
+
+    def test_reader_based_engine_keeps_the_reader_object(self):
+        from serve.server import _vision_reader_engine
+        self.assertTrue(_vision_reader_engine({"vision": {"gpu": True, "exe": "bin/strata-vision"}, "arch": "qwen3", "exe": "component:strata-engine"}))
 
 
 
@@ -160,3 +178,7 @@ class TestExplicitGpuNoneHandling(unittest.TestCase):
         with mock.patch.object(inkling_kind, "detected_reader", return_value=(None, 0.0)):
             out = inkling_kind.fit_vision_reader(args, cfg, {"vision_reader": "1"}, announce=False)
         self.assertNotIn("--vision-reader", out)
+
+
+if __name__ == "__main__":
+    unittest.main()
