@@ -363,6 +363,8 @@ def fit_vision_reader(args: list, cfg: dict, info: dict | None, announce: bool =
         return VR.set_reader_arg(args, None)
     knows = (info or {}).get("vision_reader") == "1"
     have = VR.reader_arg(args)
+    if knows and have is None and (cfg or {}).get("vision", {}).get("gpu") and cfg.get("backend") != "cpu":
+        return VR.set_reader_arg(args, "gpu")
     if have is not None and not knows:
         if announce:
             print("[strata] Inkling-2-Mini: this engine does not take --vision-reader (its pictures are read as before); update Strata for the new rule", flush=True)
