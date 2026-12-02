@@ -316,3 +316,11 @@ if(STRATA_INK_BUILD_PREFIX_TESTS)
     ${CMAKE_CURRENT_SOURCE_DIR}/test_shared_prefix.py $<TARGET_FILE:ink_prefix_mock>)
   set_tests_properties(ink_shared_prefix PROPERTIES TIMEOUT 30)
 endif()
+
+
+# The ink_serve.h picture-reuse logic (image_aware_match, renumber_prompt_img_idx, ImageEmbedCache); host only, no GPU
+if(EXISTS "${_ink_engine_root}/tests/core/ink_serve_test.cpp")
+  add_executable(ink_serve_test ${_ink_engine_root}/tests/core/ink_serve_test.cpp)
+  target_link_libraries(ink_serve_test PRIVATE strata_inkling_core)
+  add_test(NAME ink_serve_test COMMAND ink_serve_test)
+endif()

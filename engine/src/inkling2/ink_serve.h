@@ -525,6 +525,12 @@ inline int image_aware_match(const std::vector<int32_t>& cached, const std::vect
     return m;
 }
 
+// Re-number prompt_img_idx after skipped pictures are excluded: rows below skip_rows map to -1, rows above decrement by skip_rows.
+inline void renumber_prompt_img_idx(std::vector<int32_t>& v, int skip_rows) {
+    if (skip_rows <= 0) return;
+    for (auto& x : v) x = (x >= skip_rows) ? x - skip_rows : -1;
+}
+
 // Embeddings of pictures already read, by content hash (an agent re-sends every earlier screenshot on every turn).
 // Least recently used first out, bounded by STRATA_INKLING_IMAGE_CACHE_MB (default 512; 0 turns it off).
 class ImageEmbedCache {
@@ -534,26 +540,44 @@ public:
         const long mb = e ? std::atol(e) : 512;
         cap_ = mb > 0 ? static_cast<size_t>(mb) * 1024 * 1024 : 0;
     }
-    const std::vector<float>* get(const ImageHash& h) {
+    // reader must be the same reader label ("gpu" or "cpu") that produced the stored embedding: an entry read by
+    // a different reader is not accepted (a GPU-read embedding is not reused for a CPU run and vice versa).
+    const std::vector<float>* get(const ImageHash& h, const std::string& reader) {
         auto it = map_.find(h);
         if (it == map_.end()) return nullptr;
+        if (it->second.reader != reader) return nullptr;
         it->second.tick = ++tick_;
         return &it->second.emb;
     }
-    void put(const ImageHash& h, const std::vector<float>& emb) {
+    void put(const ImageHash& h, const std::vector<float>& emb, const std::string& reader) {
+        auto it = map_.find(h);
+        if (it != map_.end()) {
+            // LRU refresh of an existing key: the tick is bumped and the stored reader/bytes are refreshed
+            it->second.tick = ++tick_;
+            it->second.reader = reader;
+            it->second.emb = emb;
+            return;
+        }
         const size_t bytes = emb.size() * sizeof(float);
-        if (cap_ == 0 || bytes > cap_ || map_.count(h)) return;
+        if (cap_ == 0) {
+            fprintf(stderr, "[inkling2-vision] image cache: entry skipped (cap is 0)\n");
+            return;
+        }
+        if (bytes > cap_) {
+            fprintf(stderr, "[inkling2-vision] image cache: entry skipped (%zu bytes > cap %zu bytes)\n", bytes, cap_);
+            return;
+        }
         while (used_ + bytes > cap_ && !map_.empty()) {
             auto old = map_.begin();
-            for (auto it = map_.begin(); it != map_.end(); ++it) if (it->second.tick < old->second.tick) old = it;
+            for (auto it2 = map_.begin(); it2 != map_.end(); ++it2) if (it2->second.tick < old->second.tick) old = it2;
             used_ -= old->second.emb.size() * sizeof(float);
             map_.erase(old);
         }
-        map_[h] = Entry{emb, ++tick_};
+        map_[h] = Entry{emb, reader, ++tick_};
         used_ += bytes;
     }
 private:
-    struct Entry { std::vector<float> emb; uint64_t tick = 0; };
+    struct Entry { std::vector<float> emb; std::string reader; uint64_t tick = 0; };
     std::unordered_map<ImageHash, Entry, ImageHashKey> map_;
     size_t cap_ = 0, used_ = 0;
     uint64_t tick_ = 0;
@@ -898,8 +922,11 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 }
                 std::vector<float> emb;
                 std::string verr;
+                // The reader label for this run: an accepted cache hit must have been produced by this same reader
+                // ("gpu" when the GPU reader was selected, "cpu" otherwise); a hit from the other reader is rejected.
+                const std::string current_reader = vision_gpu ? "gpu" : "cpu";
                 const char* from = "cache";
-                if (const auto* hit = img_cache.get(spans[k].hash)) {
+                if (const auto* hit = img_cache.get(spans[k].hash, current_reader)) {
                     emb = *hit;
                 } else {
                     from = "gpu";
@@ -914,12 +941,15 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                             break;
                         }
                     }
-                    img_cache.put(spans[k].hash, emb);
+                    img_cache.put(spans[k].hash, emb, from);
                 }
                 rq.img_embeds.insert(rq.img_embeds.end(), emb.begin(), emb.end());
                 proto("IMG %zu %d %d %d %s", k, rc.grid_h, rc.grid_w, rc.num_lm_tokens(), from);
             }
             if (failed) {
+                // Leave the caller a real ERR message, not an empty one (the CPU ViT's own error if it gave one).
+                if (err.empty()) err = "image: read failed";
+                else err = "image: read failed: " + err;
                 // The slot may hold a restored checkpoint by now: forget it, so the next request starts clean.
                 backend.reset_slot(rq.slot);
                 rq.cached_prefix.clear();
@@ -931,8 +961,7 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                 return false;
             }
             // Rows of the skipped pictures are not in img_embeds; their positions are below reuse and never fed.
-            if (skip_rows > 0)
-                for (auto& v : rq.prompt_img_idx) v = (v >= skip_rows) ? v - skip_rows : -1;
+            renumber_prompt_img_idx(rq.prompt_img_idx, skip_rows);
         }
         if (reuse == 0) {
             backend.reset_slot(rq.slot);
@@ -1547,6 +1576,9 @@ inline int run_serve_loop(const ServeConfig& cfg, InkModelFile& mf, InkBackend& 
                         rq.prompt_ckpt_prefix.assign(rq.prompt_ids.begin(), rq.prompt_ids.begin() + ckpt_pos);
                         rq.ckpt_img_spans.clear();
                         for (const auto& sp : rq.img_spans) if (sp.start + sp.len <= ckpt_pos) rq.ckpt_img_spans.push_back(sp);
+                    } else {
+                        // the checkpoint was not saved: never reuse a stale span set as the checkpoint base
+                        rq.ckpt_img_spans.clear();
                     }
                     admit_ckpt_ms += (now_s() - admit_c0) * 1000.0;
                 }
