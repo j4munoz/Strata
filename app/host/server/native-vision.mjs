@@ -11,6 +11,8 @@ export function runtimeVision(config,requested){
  }
  if(isInkling(config)){
   if(mode&&mode!=='no'&&!inklingVisionShard(config))throw new Error('Prepare this model’s vision files before enabling picture reading.');
+  if(mode==='gpu')return {...config.vision,gpu:true};
+  if(mode==='cpu')return {...config.vision,gpu:false};
   return undefined;
  }
  if(mode==='no')return undefined;
